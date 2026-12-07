@@ -263,6 +263,57 @@ class SCMerchantClient
         }
     }
 
+    /**
+     * Lists this project's orders whose orderId contains the given value, via
+     * GET /merchants/orders.
+     *
+     * The search is a substring match, so callers must compare orderId (and
+     * merchantProjectId) exactly before using a result.
+     *
+     * @param string $order_id The shop-side orderId the order was created with.
+     *
+     * @return array|ApiError|GenericError The orders found, or an error object if the request fails.
+     */
+    public function findOrdersByOrderId(string $order_id)
+    {
+        try {
+            $access_token_data = $this->getAccessTokenData();
+            if (!is_array($access_token_data) || empty($access_token_data['access_token'])) {
+                return $access_token_data instanceof ApiError
+                    ? $access_token_data
+                    : new GenericError('Failed to get access token');
+            }
+
+            $response = $this->http_client->request(
+                'GET',
+                Config::MERCHANT_API_URL . '/merchants/orders',
+                [
+                    RequestOptions::HEADERS => [
+                        'Authorization' => 'Bearer ' . $access_token_data['access_token'],
+                        'Content-Type'  => 'application/json',
+                    ],
+                    RequestOptions::QUERY => [
+                        'merchantProjectId' => $this->project_id,
+                        'query' => $order_id,
+                        'page' => 0,
+                        'size' => 20,
+                    ],
+                ]
+            );
+
+            $page = json_decode($response->getBody()->getContents(), true);
+            if (!is_array($page) || !isset($page['content']) || !is_array($page['content'])) {
+                return new GenericError('Malformed order list response');
+            }
+
+            return $page['content'];
+        } catch (RequestException $e) {
+            return new ApiError($e->getMessage(), $e->getCode());
+        } catch (Exception $e) {
+            return new GenericError($e->getMessage(), $e->getCode());
+        }
+    }
+
     /** Platform this build of the client ships with. */
     private const PLUGIN_PLATFORM = 'WHMCS';
 
