@@ -93,11 +93,28 @@ try {
         }
 
         $oldCb          = new OldOrderCallback($cb);
-        $invoiceId      = (int) explode('-', $oldCb->getOrderId(), 2)[0];
-        $rawStatus      = $oldCb->getStatus();
+
+        // Like the JSON callback, this is a notification: the order is read
+        // back from this project and acted on as the API reports it.
+        $scClient = new SCMerchantClient(
+            $GATEWAY['projectId'],
+            $GATEWAY['clientId'],
+            $GATEWAY['clientSecret']
+        );
+        $orders = $scClient->findOrdersByOrderId($oldCb->getOrderId());
+        if (!is_array($orders)) {
+            logAndExit('Order lookup failed: ' . $orders->getMessage(), 500);
+        }
+        $orderData = $oldCb->selectOwnOrder($orders, (string) $GATEWAY['projectId']);
+        if ($orderData === null || !isset($orderData['status'])) {
+            logAndExit('Order not found in this project', 400);
+        }
+
+        $invoiceId      = (int) explode('-', $orderData['orderId'], 2)[0];
+        $rawStatus      = $orderData['status'];
         $orderRequestId = $oldCb->getOrderRequestId();
-        $receiveAmount   = $oldCb->getReceiveAmount();
-        $receiveCurrency = $oldCb->getReceiveCurrency();
+        $receiveAmount   = $orderData['receiveAmount'] ?? null;
+        $receiveCurrency = $orderData['receiveCurrencyCode'] ?? null;
     }
 
     // Normalize into your enum
@@ -189,6 +206,23 @@ try {
         case OrderStatus::REJECTED:
         case OrderStatus::INVALID_PAYMENT:
         case OrderStatus::EXPIRED:
+            $invoiceId = checkCbInvoiceID($invoiceId, $GATEWAY["name"]);
+            $res = select_query('tblinvoices', 'status,paymentmethod', ['id' => $invoiceId]);
+            $invoiceRow = mysql_fetch_array($res);
+
+            // One payment attempt ending does not settle the invoice: it may
+            // have been paid since, by a later attempt or another gateway, so
+            // only an invoice still Unpaid and raised for this gateway is closed.
+            if (($invoiceRow['status'] ?? null) !== 'Unpaid'
+                || ($invoiceRow['paymentmethod'] ?? null) !== $gatewayModuleName) {
+                logTransaction(
+                    $gatewayModuleName,
+                    "Invoice {$invoiceId} reported {$statusEnum->value}; left unchanged.",
+                    'Status Update'
+                );
+                break;
+            }
+
             logTransaction(
                 $gatewayModuleName,
                 "Invoice {$invoiceId} status is {$statusEnum->value}.",
